@@ -109,6 +109,13 @@ function fmtPdf(amount){
 const _ESC = {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"};
 function esc(s){ return String(s ?? "").replace(/[&<>"']/g, c => _ESC[c]); }
 
+// Set the expense date input to today's date (YYYY-MM-DD).
+// Called on login and after each expense save so the field is never blank.
+function setTodayDate(){
+  const el = document.getElementById("date");
+  if(el) el.value = new Date().toISOString().slice(0, 10);
+}
+
 function showLoading(){
   const bar = document.getElementById("loadingOverlay");
   bar.classList.remove("hidden");
@@ -428,6 +435,7 @@ auth.onAuthStateChanged(async (user) => {
     // Render form selects immediately — user sees a ready form right away
     renderCategoryOptions();
     renderIncomeCategoryOptions();
+    setTodayDate(); // default expense date to today on every login
     applyDarkMode();
     hideLoading();
 
@@ -499,14 +507,12 @@ auth.onAuthStateChanged(async (user) => {
     if(_awayTimer){ clearTimeout(_awayTimer); _awayTimer = null; }
   }
 
-  // Page hidden (tab switch, minimise, lock screen)
+  // Only trigger when page is fully hidden (tab switch, minimise, phone lock screen).
+  // blur/focus are intentionally excluded — they fire when clicking another element
+  // in the same page (e.g. a form field), which would cause false logouts while typing.
   document.addEventListener("visibilitychange", () => {
     if(document.hidden){ _startTimer(); } else { _clearTimer(); }
   });
-
-  // Window loses focus (user clicks another window)
-  window.addEventListener("blur",  () => { _startTimer(); });
-  window.addEventListener("focus", () => { _clearTimer(); });
 })();
 
 // ===========================
@@ -1325,6 +1331,41 @@ document.getElementById("expenseCategoryFilter").addEventListener("change", (e) 
   renderExpenses();
 });
 
+// Category auto-suggestion: when user types in the item name field,
+// auto-select a matching category in the dropdown if it is currently empty.
+(function initCategorySuggestion(){
+  // Keyword → category mapping (case-insensitive, partial match)
+  const KEYWORD_MAP = [
+    { keywords: ["rice","dal","roti","bread","fish","meat","chicken","beef","egg","milk","sugar","oil","salt","vegetable","veg","fruit","banana","mango","lemon","potato","onion","garlic","snack","biscuit","chips","chocolate","cake","ice cream","noodle","pasta","pizza","burger","lunch","dinner","breakfast","iftar","sehri","biryani","curry","soup","juice","tea","coffee","drink","beverage","food","restaurant","hotel","cafe"], category: "Food" },
+    { keywords: ["bus","rickshaw","cng","taxi","uber","pathao","auto","boat","ferry","train","ticket","fuel","petrol","diesel","rent a car","ride","transport","travel","fare","vehicle"], category: "Transport" },
+    { keywords: ["tuition","class","coaching","school","college","university","book","copy","pen","pencil","stationery","fee","admission","exam","lab","semester","course","education","study","note","library"], category: "Tuition" },
+    { keywords: ["medicine","doctor","hospital","clinic","pharmacy","health","blood","test","x-ray","operation","surgery","injection","vaccine","tablet","capsule","syrup","treatment","checkup","medical"], category: "Medical" },
+    { keywords: ["donation","charity","mosque","masjid","sadaka","zakat","help","aid","relief","fund"], category: "Donation" },
+    { keywords: ["family","rent","house","home","electricity","water","gas","internet","wifi","mobile","recharge","phone","bill","maintenance","repair","furniture","grocery","market","shopping","cloth","dress","shirt","pant","shoes"], category: "Family Cost" },
+  ];
+
+  const itemInput = document.getElementById("item");
+  if(!itemInput) return;
+
+  itemInput.addEventListener("input", () => {
+    const catSelect = document.getElementById("expenseCategory");
+    // Only suggest when the category dropdown is blank — don't override user's choice
+    if(!catSelect || catSelect.value) return;
+
+    const val = itemInput.value.trim().toLowerCase();
+    if(val.length < 2) return;
+
+    for(const rule of KEYWORD_MAP){
+      if(rule.keywords.some(kw => val.includes(kw))){
+        // Check the matched category exists in the current dropdown options
+        const exists = Array.from(catSelect.options).some(opt => opt.value === rule.category);
+        if(exists){ catSelect.value = rule.category; }
+        return;
+      }
+    }
+  });
+})();
+
 document.getElementById("expenseSortBy").addEventListener("change", (e) => {
   currentExpenseSort = e.target.value;
   renderExpenses();
@@ -1446,7 +1487,7 @@ async function addExpense(){
     document.getElementById("item").value="";
     document.getElementById("amount").value="";
     document.getElementById("expenseCategory").value="";
-    document.getElementById("date").value="";
+    setTodayDate();
     document.getElementById("expenseNote").value="";
     showToast(wasEditing ? "Expense updated!" : "Expense saved!", "success");
   } catch(err){
@@ -2069,6 +2110,105 @@ function renderCharts(){
 // ===========================
 // JSON Backup & Restore
 // ===========================
+
+// ── Monthly Report Share via WhatsApp / Email / Web Share API ───────────────
+function buildMonthlyReportText(){
+  const now      = new Date();
+  const thisYear = now.getFullYear();
+  const thisMonth= now.getMonth();
+  const label    = `${monthNames[thisMonth]} ${thisYear}`;
+
+  // Expenses this month
+  const monthExp = expenses.filter(e => {
+    const d = new Date(e.date);
+    return d.getFullYear() === thisYear && d.getMonth() === thisMonth;
+  });
+  const totalExp = monthExp.reduce((s, e) => s + e.amount, 0);
+
+  // Income this month
+  const monthInc = salamis.filter(s => {
+    const mi = monthNames.indexOf(s.month);
+    return Number(s.year) === thisYear && mi === thisMonth;
+  });
+  const totalInc = monthInc.reduce((s, i) => s + i.amount, 0);
+
+  const net      = totalInc - totalExp;
+  const netSign  = net >= 0 ? "+" : "";
+
+  // Category breakdown
+  const catTotals = {};
+  monthExp.forEach(e => {
+    const cat = e.category || "Other";
+    catTotals[cat] = (catTotals[cat] || 0) + e.amount;
+  });
+  const catLines = Object.entries(catTotals)
+    .sort((a, b) => b[1] - a[1])
+    .map(([cat, amt]) => `  • ${cat}: ৳${amt.toLocaleString()}`)
+    .join("\n");
+
+  return [
+    `📊 *Expense Report — ${label}*`,
+    ``,
+    `💸 Total Expense : ৳${totalExp.toLocaleString()}`,
+    `💰 Total Income  : ৳${totalInc.toLocaleString()}`,
+    `📈 Net Balance   : ${netSign}৳${Math.abs(net).toLocaleString()}`,
+    ``,
+    catLines ? `📂 *Category Breakdown:*\n${catLines}` : "",
+    ``,
+    `🔗 Tracked via Expense Tracker`,
+  ].filter(l => l !== null).join("\n").trim();
+}
+
+document.getElementById("shareReportBtn")?.addEventListener("click", async () => {
+  if(!currentUser){ showToast("Please log in first.", "error"); return; }
+
+  const text = buildMonthlyReportText();
+
+  // Try Web Share API first (mobile browsers support it)
+  if(navigator.share){
+    try{
+      await navigator.share({ title: "Monthly Expense Report", text });
+      return;
+    } catch(_){ /* user cancelled or not supported */ }
+  }
+
+  // Fallback: show share options dialog
+  const wa  = `https://wa.me/?text=${encodeURIComponent(text)}`;
+  const mail= `mailto:?subject=${encodeURIComponent("Monthly Expense Report")}&body=${encodeURIComponent(text)}`;
+
+  // Simple inline modal
+  const overlay = document.createElement("div");
+  overlay.style.cssText = "position:fixed;inset:0;background:rgba(0,0,0,.5);z-index:99999;display:flex;align-items:center;justify-content:center;padding:16px";
+  overlay.innerHTML = `
+    <div style="background:var(--card-bg,#fff);border-radius:16px;padding:24px;max-width:340px;width:100%;box-shadow:0 8px 32px rgba(0,0,0,.2);">
+      <h3 style="margin:0 0 16px;font-size:1.1rem;">📤 Share Monthly Report</h3>
+      <div style="display:flex;flex-direction:column;gap:10px;">
+        <a href="${wa}" target="_blank" rel="noopener" style="display:flex;align-items:center;gap:10px;padding:12px 16px;background:#25d366;color:#fff;border-radius:10px;text-decoration:none;font-weight:600;">
+          <span style="font-size:1.3rem;">💬</span> Share via WhatsApp
+        </a>
+        <a href="${mail}" style="display:flex;align-items:center;gap:10px;padding:12px 16px;background:#7c3aed;color:#fff;border-radius:10px;text-decoration:none;font-weight:600;">
+          <span style="font-size:1.3rem;">📧</span> Share via Email
+        </a>
+        <button id="_shareCopyBtn" style="display:flex;align-items:center;gap:10px;padding:12px 16px;background:var(--border,#e5e7eb);color:var(--text,#111);border:none;border-radius:10px;cursor:pointer;font-weight:600;font-size:1rem;">
+          <span style="font-size:1.3rem;">📋</span> Copy to Clipboard
+        </button>
+      </div>
+      <button id="_shareCloseBtn" style="margin-top:16px;width:100%;padding:10px;background:transparent;border:1px solid var(--border,#ddd);border-radius:8px;cursor:pointer;color:var(--text-secondary,#666);">Cancel</button>
+    </div>`;
+  document.body.appendChild(overlay);
+
+  document.getElementById("_shareCloseBtn").onclick = () => overlay.remove();
+  overlay.addEventListener("click", e => { if(e.target === overlay) overlay.remove(); });
+  document.getElementById("_shareCopyBtn").onclick = async () => {
+    try{
+      await navigator.clipboard.writeText(text);
+      showToast("Report copied to clipboard!", "success");
+    } catch(_){
+      showToast("Could not copy. Please copy manually.", "error");
+    }
+    overlay.remove();
+  };
+});
 
 // ── BACKUP: Export all data to a timestamped JSON file ──────────────────────
 document.getElementById("exportJsonBtn").addEventListener("click", () => {

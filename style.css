@@ -782,6 +782,20 @@ td button:last-of-type:hover { background: var(--danger-h); }
 .excel-btn { background: #16a34a; }
 .json-btn    { background: #b45309; }
 .restore-btn { background: #0e7490; cursor: pointer; text-align: center; }
+.share-btn   { background: #25d366; }
+
+/* Share report row inside monthly summary dropdown */
+.share-report-row {
+  display: flex;
+  justify-content: flex-end;
+  padding: 8px 0 4px;
+  border-top: 1px solid var(--border, #e5e7eb);
+  margin-top: 10px;
+}
+.share-report-row .export-btn {
+  width: auto;
+  padding: 8px 18px;
+}
 
 /* Main export row: PDF + Excel side by side */
 .export-main-row {
