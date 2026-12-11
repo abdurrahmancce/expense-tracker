@@ -238,38 +238,66 @@ function loadIncomePhotosForEdit(photosArr){
 }
 
 // Upload any new File slots and return the final photos URL array
+// Sanitise a filename so Firebase Storage won't reject it
+function _safeFileName(name){
+  return (name || "photo").replace(/[^a-zA-Z0-9._-]/g, "_").slice(0, 80);
+}
+
 async function resolveExpensePhotos(){
+  const uid = (currentUser || firebase.auth().currentUser)?.uid;
+  if(!uid) throw new Error("Not logged in");
   const result = [];
   for(let i = 0; i < MAX_PHOTOS; i++){
     if(_expensePhotoEditUrls[i]){ result.push(_expensePhotoEditUrls[i]); continue; }
     if(_expensePhotoFiles[i]){
-      const url = await uploadPhoto(_expensePhotoFiles[i],
-        `photos/expenses/${currentUser.uid}/${Date.now()}_${i}_${_expensePhotoFiles[i].name}`);
-      result.push(url);
+      const f    = _expensePhotoFiles[i];
+      const path = `photos/expenses/${uid}/${Date.now()}_${i}_${_safeFileName(f.name)}`;
+      try {
+        const url = await uploadPhoto(f, path);
+        result.push(url);
+      } catch(e){
+        console.error("Photo upload failed (expense slot " + i + "):", e);
+        throw e;
+      }
     }
   }
   return result;
 }
 async function resolveIncomePhotos(){
+  const uid = (currentUser || firebase.auth().currentUser)?.uid;
+  if(!uid) throw new Error("Not logged in");
   const result = [];
   for(let i = 0; i < MAX_PHOTOS; i++){
     if(_incomePhotoEditUrls[i]){ result.push(_incomePhotoEditUrls[i]); continue; }
     if(_incomePhotoFiles[i]){
-      const url = await uploadPhoto(_incomePhotoFiles[i],
-        `photos/income/${currentUser.uid}/${Date.now()}_${i}_${_incomePhotoFiles[i].name}`);
-      result.push(url);
+      const f    = _incomePhotoFiles[i];
+      const path = `photos/income/${uid}/${Date.now()}_${i}_${_safeFileName(f.name)}`;
+      try {
+        const url = await uploadPhoto(f, path);
+        result.push(url);
+      } catch(e){
+        console.error("Photo upload failed (income slot " + i + "):", e);
+        throw e;
+      }
     }
   }
   return result;
 }
 
-// Lightbox
+// ── Lightbox — full-preview + download ───────────────────────────
 function openLightbox(url){
   if(!url || url === window.location.href) return;
   const lb  = document.getElementById("photoLightbox");
   const img = document.getElementById("lightboxImg");
+  const dl  = document.getElementById("lightboxDownload");
   if(!lb || !img) return;
   img.src = url;
+  if(dl){
+    // Build a filename from the URL's last path segment
+    const fname = decodeURIComponent(url.split("/").pop().split("?")[0]) || "photo.jpg";
+    dl.href     = url;
+    dl.download = fname;
+  }
   lb.classList.remove("hidden");
   document.body.style.overflow = "hidden";
 }
@@ -1669,7 +1697,11 @@ async function addExpense(){
     resetExpensePhoto();
     showToast(wasEditing ? "Expense updated!" : "Expense saved!", "success");
   } catch(err){
-    showToast("Failed to save expense. Please try again.", "error");
+    const isStorageErr = err?.code?.startsWith("storage/") || (err?.message || "").toLowerCase().includes("storage");
+    const msg = isStorageErr
+      ? "Photo upload failed — check Firebase Storage Rules (allow read, write if request.auth != null)"
+      : "Failed to save expense. Please try again.";
+    showToast(msg, "error");
     console.error("addExpense error:", err);
   } finally {
     _addExpenseLock = false;
@@ -2994,7 +3026,11 @@ eidForm.addEventListener("submit", async e=>{
     resetIncomePhoto();
     showToast(wasEditing ? "Bonus/Income updated!" : "Bonus/Income saved!", "success");
   } catch(err){
-    showToast("Failed to save entry. Please try again.", "error");
+    const isStorageErr = err?.code?.startsWith("storage/") || (err?.message || "").toLowerCase().includes("storage");
+    const msg = isStorageErr
+      ? "Photo upload failed — check Firebase Storage Rules"
+      : "Failed to save entry. Please try again.";
+    showToast(msg, "error");
     console.error("addBonus error:", err);
   } finally {
     _addBonusLock = false;
