@@ -635,10 +635,15 @@
       });
     }
   </script>
-<!-- Photo lightbox -->
+<!-- Photo lightbox — full preview + download -->
 <div id="photoLightbox" class="photo-lightbox hidden" role="dialog" aria-modal="true">
   <button class="lightbox-close" id="lightboxClose" aria-label="Close">✕</button>
-  <img id="lightboxImg" src="" alt="Receipt photo">
+  <div class="lightbox-inner">
+    <img id="lightboxImg" src="" alt="Receipt photo">
+    <div class="lightbox-toolbar">
+      <a id="lightboxDownload" href="" download class="lightbox-dl-btn" target="_blank">⬇️ Download</a>
+    </div>
+  </div>
 </div>
 </body>
 </html>
