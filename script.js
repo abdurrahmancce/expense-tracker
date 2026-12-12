@@ -4113,7 +4113,7 @@ document.addEventListener("click", e => {
     renderExpenses();
     renderMonthlyYearlyTables?.();
     renderEidFlatTable?.();
-    renderIncomeMonthlyYearlyTables?.();
+    if(typeof renderEidTables === "function") renderEidTables();
     updateStats?.();
   }
 
