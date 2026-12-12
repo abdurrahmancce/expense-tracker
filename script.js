@@ -13,7 +13,6 @@ const firebaseConfig = {
 firebase.initializeApp(firebaseConfig);
 const auth    = firebase.auth();
 const db      = firebase.firestore();
-const storage = firebase.storage();
 
 // ── Persistent login: keep user signed in across browser closes ──
 auth.setPersistence(firebase.auth.Auth.Persistence.LOCAL).catch(() => {});
@@ -129,17 +128,33 @@ let _incomePhotoFiles     = [null, null, null, null];
 let _incomePhotoEditUrls  = [null, null, null, null];
 
 // Upload a File to Firebase Storage and return the download URL.
-async function uploadPhoto(file, path){
-  const ref  = storage.ref(path);
-  const snap = await ref.put(file);
-  return await snap.ref.getDownloadURL();
+// No Firebase Storage needed (works on the free Spark plan): the image is
+// resized and compressed in the browser, then stored as a small JPEG data URL
+// inside the Firestore document itself.
+function uploadPhoto(file){
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error("Could not read photo"));
+    reader.onload = () => {
+      const img = new Image();
+      img.onerror = () => reject(new Error("Invalid image"));
+      img.onload = () => {
+        const MAX = 900;
+        const scale = Math.min(1, MAX / Math.max(img.width, img.height));
+        const w = Math.round(img.width * scale), h = Math.round(img.height * scale);
+        const c = document.createElement("canvas");
+        c.width = w; c.height = h;
+        c.getContext("2d").drawImage(img, 0, 0, w, h);
+        resolve(c.toDataURL("image/jpeg", 0.65));
+      };
+      img.src = reader.result;
+    };
+    reader.readAsDataURL(file);
+  });
 }
 
-// Delete a photo from Storage by its download URL (best-effort).
-async function deletePhotoByUrl(url){
-  if(!url) return;
-  try{ await storage.refFromURL(url).delete(); } catch(e){}
-}
+// Photos live inside the Firestore document, so deleting the entry removes them.
+async function deletePhotoByUrl(url){ /* nothing to delete separately */ }
 
 // ── Multi-photo grid (max 4 per form) ─────────────────────────────
 const MAX_PHOTOS = 4;
@@ -294,7 +309,8 @@ function openLightbox(url){
   img.src = url;
   if(dl){
     // Build a filename from the URL's last path segment
-    const fname = decodeURIComponent(url.split("/").pop().split("?")[0]) || "photo.jpg";
+    const fname = url.startsWith("data:") ? ("receipt_" + Date.now() + ".jpg")
+      : (decodeURIComponent(url.split("/").pop().split("?")[0]) || "photo.jpg");
     dl.href     = url;
     dl.download = fname;
   }
