@@ -313,6 +313,10 @@
       <select id="expenseCategory"></select>
       <input type="date" id="date">
       <input type="text" id="expenseNote" placeholder="Note (optional)" maxlength="500">
+      <!-- Photo attachment (max 4) -->
+      <div class="photo-grid-wrap">
+        <div class="photo-grid" id="expensePhotoGrid"></div>
+      </div>
       <button onclick="addExpense()">Save Expense</button>
     </div>
 
@@ -452,6 +456,10 @@
       <input type="text" id="eidGiver" placeholder="Giver Name" maxlength="150">
       <select id="incomeCategory"></select>
       <input type="number" id="eidAmount" placeholder="Amount" min="0.01" max="99999999" step="any">
+      <!-- Photo attachment (max 4) -->
+      <div class="photo-grid-wrap">
+        <div class="photo-grid" id="incomePhotoGrid"></div>
+      </div>
       <button type="submit">Save Bonus</button>
     </form>
 
@@ -626,5 +634,15 @@
       });
     }
   </script>
+<!-- Photo lightbox — full preview + download -->
+<div id="photoLightbox" class="photo-lightbox hidden" role="dialog" aria-modal="true">
+  <button class="lightbox-close" id="lightboxClose" aria-label="Close">✕</button>
+  <div class="lightbox-inner">
+    <img id="lightboxImg" src="" alt="Receipt photo">
+    <div class="lightbox-toolbar">
+      <a id="lightboxDownload" href="" download class="lightbox-dl-btn" target="_blank">⬇️ Download</a>
+    </div>
+  </div>
+</div>
 </body>
 </html>

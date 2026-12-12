@@ -11,8 +11,8 @@ const firebaseConfig = {
 };
 
 firebase.initializeApp(firebaseConfig);
-const auth = firebase.auth();
-const db = firebase.firestore();
+const auth    = firebase.auth();
+const db      = firebase.firestore();
 
 // ── Persistent login: keep user signed in across browser closes ──
 auth.setPersistence(firebase.auth.Auth.Persistence.LOCAL).catch(() => {});
@@ -115,6 +115,227 @@ function setTodayDate(){
   const el = document.getElementById("date");
   if(el) el.value = new Date().toISOString().slice(0, 10);
 }
+
+// ============================================================
+// PHOTO ATTACHMENT — Multi-photo (max 4) Upload / Preview / Lightbox
+// ============================================================
+
+// Staged File objects (new files chosen before save). Max 4 slots each.
+// Index aligns with _*PhotoEditUrls: slot can hold either a File or an existing URL, not both.
+let _expensePhotoFiles    = [null, null, null, null]; // new files chosen
+let _expensePhotoEditUrls = [null, null, null, null]; // existing URLs (edit mode)
+let _incomePhotoFiles     = [null, null, null, null];
+let _incomePhotoEditUrls  = [null, null, null, null];
+
+// Upload a File to Firebase Storage and return the download URL.
+// No Firebase Storage needed (works on the free Spark plan): the image is
+// resized and compressed in the browser, then stored as a small JPEG data URL
+// inside the Firestore document itself.
+function uploadPhoto(file){
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error("Could not read photo"));
+    reader.onload = () => {
+      const img = new Image();
+      img.onerror = () => reject(new Error("Invalid image"));
+      img.onload = () => {
+        const MAX = 900;
+        const scale = Math.min(1, MAX / Math.max(img.width, img.height));
+        const w = Math.round(img.width * scale), h = Math.round(img.height * scale);
+        const c = document.createElement("canvas");
+        c.width = w; c.height = h;
+        c.getContext("2d").drawImage(img, 0, 0, w, h);
+        resolve(c.toDataURL("image/jpeg", 0.65));
+      };
+      img.src = reader.result;
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
+// Photos live inside the Firestore document, so deleting the entry removes them.
+async function deletePhotoByUrl(url){ /* nothing to delete separately */ }
+
+// ── Multi-photo grid (max 4 per form) ─────────────────────────────
+const MAX_PHOTOS = 4;
+
+function _renderPhotoGrid(prefix){
+  const grid = document.getElementById(prefix + "PhotoGrid");
+  if(!grid) return;
+  const files = prefix === "expense" ? _expensePhotoFiles : _incomePhotoFiles;
+  const urls  = prefix === "expense" ? _expensePhotoEditUrls : _incomePhotoEditUrls;
+  const filled = files.filter(Boolean).length + urls.filter(Boolean).length;
+  const canAdd  = filled < MAX_PHOTOS;
+  let html = "";
+  for(let i = 0; i < MAX_PHOTOS; i++){
+    const file = files[i];
+    const url  = urls[i];
+    if(file || url){
+      const imgAttr = url ? `src="${url}"` : `src="" data-file-idx="${i}" data-prefix="${prefix}"`;
+      html += `<div class="photo-slot filled" data-slot="${i}">
+        <img class="photo-slot-thumb" ${imgAttr} alt="photo ${i+1}" onclick="openLightbox(this.src)">
+        <button type="button" class="photo-slot-remove" data-slot="${i}" data-prefix="${prefix}">✕</button>
+      </div>`;
+    }
+  }
+  if(canAdd){
+    html += `<label class="photo-slot add-slot" title="Add photo (max ${MAX_PHOTOS})">
+      <span class="add-slot-icon">📷</span>
+      <span class="add-slot-count">${filled}/${MAX_PHOTOS}</span>
+      <input type="file" accept="image/*" capture="environment"
+             class="photo-slot-input" data-prefix="${prefix}" style="display:none">
+    </label>`;
+  }
+  grid.innerHTML = html;
+
+  // Remove buttons
+  grid.querySelectorAll(".photo-slot-remove").forEach(btn => {
+    btn.addEventListener("click", () => {
+      const s = parseInt(btn.dataset.slot), p = btn.dataset.prefix;
+      if(p === "expense"){ _expensePhotoFiles[s] = null; _expensePhotoEditUrls[s] = null; }
+      else               { _incomePhotoFiles[s]  = null; _incomePhotoEditUrls[s]  = null; }
+      _renderPhotoGrid(p);
+    });
+  });
+
+  // File input
+  const inp = grid.querySelector(".photo-slot-input");
+  if(inp){
+    inp.addEventListener("change", () => {
+      const f = inp.files[0];
+      if(!f) return;
+      if(f.size > 10 * 1024 * 1024){ showToast("Photo must be under 10 MB.", "error"); inp.value = ""; return; }
+      const p = inp.dataset.prefix;
+      const fArr = p === "expense" ? _expensePhotoFiles : _incomePhotoFiles;
+      const uArr = p === "expense" ? _expensePhotoEditUrls : _incomePhotoEditUrls;
+      const slot = fArr.findIndex((v, i) => !v && !uArr[i]);
+      if(slot === -1){ showToast("Maximum 4 photos allowed.", "error"); return; }
+      fArr[slot] = f;
+      _renderPhotoGrid(p);
+      // Show preview immediately
+      const img = grid.querySelector(`.photo-slot[data-slot="${slot}"] .photo-slot-thumb`);
+      if(img){ const r = new FileReader(); r.onload = ev => { img.src = ev.target.result; }; r.readAsDataURL(f); }
+    });
+  }
+
+  // Previews for file slots that survived a re-render
+  grid.querySelectorAll("[data-file-idx]").forEach(img => {
+    const slot = parseInt(img.dataset.fileIdx), p = img.dataset.prefix;
+    const f = p === "expense" ? _expensePhotoFiles[slot] : _incomePhotoFiles[slot];
+    if(f){ const r = new FileReader(); r.onload = ev => { img.src = ev.target.result; }; r.readAsDataURL(f); }
+  });
+}
+
+// Reset all 4 photo slots for each form
+function resetExpensePhoto(){
+  _expensePhotoFiles    = [null, null, null, null];
+  _expensePhotoEditUrls = [null, null, null, null];
+  _renderPhotoGrid("expense");
+}
+function resetIncomePhoto(){
+  _incomePhotoFiles    = [null, null, null, null];
+  _incomePhotoEditUrls = [null, null, null, null];
+  _renderPhotoGrid("income");
+}
+
+// Populate photo slots from a saved photos[] array when editing an entry
+function loadExpensePhotosForEdit(photosArr){
+  _expensePhotoFiles    = [null, null, null, null];
+  _expensePhotoEditUrls = [null, null, null, null];
+  (photosArr || []).slice(0, MAX_PHOTOS).forEach((u, i) => { _expensePhotoEditUrls[i] = u || null; });
+  _renderPhotoGrid("expense");
+}
+function loadIncomePhotosForEdit(photosArr){
+  _incomePhotoFiles    = [null, null, null, null];
+  _incomePhotoEditUrls = [null, null, null, null];
+  (photosArr || []).slice(0, MAX_PHOTOS).forEach((u, i) => { _incomePhotoEditUrls[i] = u || null; });
+  _renderPhotoGrid("income");
+}
+
+// Upload any new File slots and return the final photos URL array
+// Sanitise a filename so Firebase Storage won't reject it
+function _safeFileName(name){
+  return (name || "photo").replace(/[^a-zA-Z0-9._-]/g, "_").slice(0, 80);
+}
+
+async function resolveExpensePhotos(){
+  const uid = (currentUser || firebase.auth().currentUser)?.uid;
+  if(!uid) throw new Error("Not logged in");
+  const result = [];
+  for(let i = 0; i < MAX_PHOTOS; i++){
+    if(_expensePhotoEditUrls[i]){ result.push(_expensePhotoEditUrls[i]); continue; }
+    if(_expensePhotoFiles[i]){
+      const f    = _expensePhotoFiles[i];
+      const path = `photos/expenses/${uid}/${Date.now()}_${i}_${_safeFileName(f.name)}`;
+      try {
+        const url = await uploadPhoto(f, path);
+        result.push(url);
+      } catch(e){
+        console.error("Photo upload failed (expense slot " + i + "):", e);
+        throw e;
+      }
+    }
+  }
+  return result;
+}
+async function resolveIncomePhotos(){
+  const uid = (currentUser || firebase.auth().currentUser)?.uid;
+  if(!uid) throw new Error("Not logged in");
+  const result = [];
+  for(let i = 0; i < MAX_PHOTOS; i++){
+    if(_incomePhotoEditUrls[i]){ result.push(_incomePhotoEditUrls[i]); continue; }
+    if(_incomePhotoFiles[i]){
+      const f    = _incomePhotoFiles[i];
+      const path = `photos/income/${uid}/${Date.now()}_${i}_${_safeFileName(f.name)}`;
+      try {
+        const url = await uploadPhoto(f, path);
+        result.push(url);
+      } catch(e){
+        console.error("Photo upload failed (income slot " + i + "):", e);
+        throw e;
+      }
+    }
+  }
+  return result;
+}
+
+// ── Lightbox — full-preview + download ───────────────────────────
+function openLightbox(url){
+  if(!url || url === window.location.href) return;
+  const lb  = document.getElementById("photoLightbox");
+  const img = document.getElementById("lightboxImg");
+  const dl  = document.getElementById("lightboxDownload");
+  if(!lb || !img) return;
+  img.src = url;
+  if(dl){
+    // Build a filename from the URL's last path segment
+    const fname = url.startsWith("data:") ? ("receipt_" + Date.now() + ".jpg")
+      : (decodeURIComponent(url.split("/").pop().split("?")[0]) || "photo.jpg");
+    dl.href     = url;
+    dl.download = fname;
+  }
+  lb.classList.remove("hidden");
+  document.body.style.overflow = "hidden";
+}
+function closeLightbox(){
+  const lb = document.getElementById("photoLightbox");
+  if(lb) lb.classList.add("hidden");
+  document.body.style.overflow = "";
+}
+
+// Init lightbox handlers + render empty grids on startup
+(function initPhotoUI(){
+  const bind = () => {
+    document.getElementById("lightboxClose")?.addEventListener("click", closeLightbox);
+    document.getElementById("photoLightbox")?.addEventListener("click", e => {
+      if(e.target === document.getElementById("photoLightbox")) closeLightbox();
+    });
+    _renderPhotoGrid("expense");
+    _renderPhotoGrid("income");
+  };
+  if(document.readyState === "loading") document.addEventListener("DOMContentLoaded", bind);
+  else setTimeout(bind, 0);
+})();
 
 function showLoading(){
   const bar = document.getElementById("loadingOverlay");
@@ -1472,11 +1693,11 @@ async function addExpense(){
   if(saveBtn){ saveBtn.disabled = true; saveBtn.textContent = "Saving…"; }
 
   const note=document.getElementById("expenseNote").value.trim();
-
-  const entry = {item, amount: Math.abs(amount), category, date, note};
   const wasEditing = editingExpenseIndex !== -1;
 
   try {
+    const photos = await resolveExpensePhotos();
+    const entry = {item, amount: Math.abs(amount), category, date, note, photos};
     if(editingExpenseIndex === -1){
       await userExpensesRef().add(entry);
     } else {
@@ -1489,9 +1710,14 @@ async function addExpense(){
     document.getElementById("expenseCategory").value="";
     setTodayDate();
     document.getElementById("expenseNote").value="";
+    resetExpensePhoto();
     showToast(wasEditing ? "Expense updated!" : "Expense saved!", "success");
   } catch(err){
-    showToast("Failed to save expense. Please try again.", "error");
+    const isStorageErr = err?.code?.startsWith("storage/") || (err?.message || "").toLowerCase().includes("storage");
+    const msg = isStorageErr
+      ? "Photo upload failed — check Firebase Storage Rules (allow read, write if request.auth != null)"
+      : "Failed to save expense. Please try again.";
+    showToast(msg, "error");
     console.error("addExpense error:", err);
   } finally {
     _addExpenseLock = false;
@@ -1506,6 +1732,7 @@ function editExpense(i){
   document.getElementById("expenseCategory").value = e.category || "";
   document.getElementById("date").value = e.date;
   document.getElementById("expenseNote").value = e.note || "";
+  loadExpensePhotosForEdit(e.photos || []);
   editingExpenseIndex = i;
 }
 
@@ -1517,6 +1744,8 @@ async function deleteExpense(i){
   const { id, ...entry } = e;
   await userTrashExpensesRef().add({ ...entry, deletedAt: new Date().toISOString() });
   await userExpensesRef().doc(id).delete();
+  // Delete associated Storage photos
+  (e.photos || []).forEach(url => deletePhotoByUrl(url));
   // onSnapshot will remove it from expenses[] and re-render automatically
 
   await loadTrash();
@@ -1662,6 +1891,10 @@ function renderExpenses(){
     const noteBadge = e.note
       ? `<span class="exp-card-note">📝 ${esc(e.note)}</span>`
       : "";
+    const photos = e.photos || [];
+    const photoStrip = photos.length
+      ? `<div class="card-photo-strip">${photos.map(u => `<img class="card-photo-thumb" src="${esc(u)}" alt="photo" onclick="openLightbox('${esc(u)}')">`).join("")}</div>`
+      : "";
     return `<div class="expense-card" data-del-exp="${e._i}" style="animation-delay:${Math.min(idx*0.04,0.4)}s">
       <div class="exp-card-icon">${emoji}</div>
       <div class="exp-card-body">
@@ -1674,6 +1907,7 @@ function renderExpenses(){
           ${catBadge}
           ${noteBadge}
         </div>
+        ${photoStrip}
       </div>
       <div class="exp-card-actions">
         <button class="btn-edit" data-edit-exp="${e._i}">✏️ Edit</button>
@@ -2792,10 +3026,11 @@ eidForm.addEventListener("submit", async e=>{
   const saveBtn = eidForm.querySelector("button[type='submit']");
   if(saveBtn){ saveBtn.disabled = true; saveBtn.textContent = "Saving…"; }
 
-  const entry = {year, month, date, giver, amount: Math.abs(amount), incomeCategory};
   const wasEditing = editingEidIndex !== -1;
 
   try {
+    const photos = await resolveIncomePhotos();
+    const entry = {year, month, date, giver, amount: Math.abs(amount), incomeCategory, photos};
     if(editingEidIndex === -1){
       await userSalamisRef().add(entry);
     } else {
@@ -2804,9 +3039,14 @@ eidForm.addEventListener("submit", async e=>{
       editingEidIndex = -1;
     }
     eidForm.reset();
+    resetIncomePhoto();
     showToast(wasEditing ? "Bonus/Income updated!" : "Bonus/Income saved!", "success");
   } catch(err){
-    showToast("Failed to save entry. Please try again.", "error");
+    const isStorageErr = err?.code?.startsWith("storage/") || (err?.message || "").toLowerCase().includes("storage");
+    const msg = isStorageErr
+      ? "Photo upload failed — check Firebase Storage Rules"
+      : "Failed to save entry. Please try again.";
+    showToast(msg, "error");
     console.error("addBonus error:", err);
   } finally {
     _addBonusLock = false;
@@ -2823,6 +3063,7 @@ function editEidEntry(i){
   document.getElementById("eidAmount").value = s.amount;
   const incomeCatEl = document.getElementById("incomeCategory");
   if(incomeCatEl) incomeCatEl.value = s.incomeCategory || "";
+  loadIncomePhotosForEdit(s.photos || []);
   editingEidIndex = i;
 }
 
@@ -2834,6 +3075,8 @@ async function deleteEidEntry(i){
   const { id, ...entry } = s;
   await userTrashSalamisRef().add({ ...entry, deletedAt: new Date().toISOString() });
   await userSalamisRef().doc(id).delete();
+  // Delete associated Storage photos
+  (s.photos || []).forEach(url => deletePhotoByUrl(url));
   // onSnapshot will remove it from salamis[] and re-render automatically
 
   await loadTrash();
@@ -2918,9 +3161,13 @@ function renderEidFlatTable(){
   let total = 0;
   const rows = filtered.map(s=>{
     total += s.amount;
+    const photos = s.photos || [];
+    const photoCell = photos.length
+      ? `<div class="card-photo-strip">${photos.map(u => `<img class="card-photo-thumb" src="${esc(u)}" alt="photo" onclick="openLightbox('${esc(u)}')">`).join("")}</div>`
+      : "";
     return `<tr>
       <td>${esc(s.date)} ${monthNames[monthNames.indexOf(s.month)]?.slice(0,3) || ""} ${esc(s.year)}</td>
-      <td>${esc(s.giver)}</td>
+      <td>${esc(s.giver)}${photoCell}</td>
       <td>${esc(s.incomeCategory) || "—"}</td>
       <td>${fmt(s.amount)}</td>
       <td>
@@ -3866,7 +4113,7 @@ document.addEventListener("click", e => {
     renderExpenses();
     renderMonthlyYearlyTables?.();
     renderEidFlatTable?.();
-    renderIncomeMonthlyYearlyTables?.();
+    if(typeof renderEidTables === "function") renderEidTables();
     updateStats?.();
   }
 
