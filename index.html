@@ -637,8 +637,11 @@
 <!-- Photo lightbox — full preview + download -->
 <div id="photoLightbox" class="photo-lightbox hidden" role="dialog" aria-modal="true">
   <button class="lightbox-close" id="lightboxClose" aria-label="Close">✕</button>
+  <button class="lightbox-nav lightbox-prev" id="lightboxPrev" aria-label="Previous photo">&#10094;</button>
+  <button class="lightbox-nav lightbox-next" id="lightboxNext" aria-label="Next photo">&#10095;</button>
   <div class="lightbox-inner">
     <img id="lightboxImg" src="" alt="Receipt photo">
+    <div class="lightbox-counter" id="lightboxCounter"></div>
     <div class="lightbox-toolbar">
       <a id="lightboxDownload" href="" download class="lightbox-dl-btn" target="_blank">⬇️ Download</a>
     </div>

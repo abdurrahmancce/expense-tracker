@@ -1,8 +1,8 @@
 // ─── Cache version ──────────────────────────────────────────────────────────
 // Bump ONLY when you want users to get fresh files.
 // Old cache is kept alive until the new SW fully installs — so offline never breaks.
-const CACHE_SHELL = "expense-tracker-shell-v15";
-const CACHE_CDN   = "expense-tracker-cdn-v15";
+const CACHE_SHELL = "expense-tracker-shell-v16";
+const CACHE_CDN   = "expense-tracker-cdn-v16";
 
 // This SW only handles requests under its own scope (/expense-tracker/).
 // Requests outside this scope are ignored so other apps on the same domain

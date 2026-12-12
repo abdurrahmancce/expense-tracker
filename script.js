@@ -173,7 +173,7 @@ function _renderPhotoGrid(prefix){
     if(file || url){
       const imgAttr = url ? `src="${url}"` : `src="" data-file-idx="${i}" data-prefix="${prefix}"`;
       html += `<div class="photo-slot filled" data-slot="${i}">
-        <img class="photo-slot-thumb" ${imgAttr} alt="photo ${i+1}" onclick="openLightbox(this.src)">
+        <img class="photo-slot-thumb" ${imgAttr} alt="photo ${i+1}">
         <button type="button" class="photo-slot-remove" data-slot="${i}" data-prefix="${prefix}">✕</button>
       </div>`;
     }
@@ -182,7 +182,7 @@ function _renderPhotoGrid(prefix){
     html += `<label class="photo-slot add-slot" title="Add photo (max ${MAX_PHOTOS})">
       <span class="add-slot-icon">📷</span>
       <span class="add-slot-count">${filled}/${MAX_PHOTOS}</span>
-      <input type="file" accept="image/*" capture="environment"
+      <input type="file" accept="image/*" multiple
              class="photo-slot-input" data-prefix="${prefix}" style="display:none">
     </label>`;
   }
@@ -202,19 +202,22 @@ function _renderPhotoGrid(prefix){
   const inp = grid.querySelector(".photo-slot-input");
   if(inp){
     inp.addEventListener("change", () => {
-      const f = inp.files[0];
-      if(!f) return;
-      if(f.size > 10 * 1024 * 1024){ showToast("Photo must be under 10 MB.", "error"); inp.value = ""; return; }
+      const chosen = Array.from(inp.files || []);
+      if(!chosen.length) return;
       const p = inp.dataset.prefix;
       const fArr = p === "expense" ? _expensePhotoFiles : _incomePhotoFiles;
       const uArr = p === "expense" ? _expensePhotoEditUrls : _incomePhotoEditUrls;
-      const slot = fArr.findIndex((v, i) => !v && !uArr[i]);
-      if(slot === -1){ showToast("Maximum 4 photos allowed.", "error"); return; }
-      fArr[slot] = f;
+      let skippedBig = false, skippedFull = false;
+      for(const f of chosen){
+        if(!f.type.startsWith("image/")) continue;
+        if(f.size > 25 * 1024 * 1024){ skippedBig = true; continue; }
+        const slot = fArr.findIndex((v, i) => !v && !uArr[i]);
+        if(slot === -1){ skippedFull = true; break; }
+        fArr[slot] = f;
+      }
+      if(skippedBig) showToast("Some photos were over 25 MB and skipped.", "error");
+      if(skippedFull) showToast("Maximum 4 photos allowed.", "error");
       _renderPhotoGrid(p);
-      // Show preview immediately
-      const img = grid.querySelector(`.photo-slot[data-slot="${slot}"] .photo-slot-thumb`);
-      if(img){ const r = new FileReader(); r.onload = ev => { img.src = ev.target.result; }; r.readAsDataURL(f); }
     });
   }
 
@@ -299,21 +302,40 @@ async function resolveIncomePhotos(){
   return result;
 }
 
-// ── Lightbox — full-preview + download ───────────────────────────
-function openLightbox(url){
-  if(!url || url === window.location.href) return;
-  const lb  = document.getElementById("photoLightbox");
+// ── Lightbox — full preview, left/right navigation, download ─────
+let _lbList = [];
+let _lbIndex = 0;
+
+function _lbShow(i){
+  if(!_lbList.length) return;
+  _lbIndex = (i + _lbList.length) % _lbList.length;
+  const url = _lbList[_lbIndex];
   const img = document.getElementById("lightboxImg");
   const dl  = document.getElementById("lightboxDownload");
-  if(!lb || !img) return;
-  img.src = url;
+  const cnt = document.getElementById("lightboxCounter");
+  const prev = document.getElementById("lightboxPrev");
+  const next = document.getElementById("lightboxNext");
+  if(img) img.src = url;
   if(dl){
-    // Build a filename from the URL's last path segment
-    const fname = url.startsWith("data:") ? ("receipt_" + Date.now() + ".jpg")
+    dl.href = url;
+    dl.download = url.startsWith("data:")
+      ? ("receipt_" + (_lbIndex + 1) + ".jpg")
       : (decodeURIComponent(url.split("/").pop().split("?")[0]) || "photo.jpg");
-    dl.href     = url;
-    dl.download = fname;
   }
+  const multi = _lbList.length > 1;
+  if(cnt){ cnt.textContent = multi ? (_lbIndex + 1) + " / " + _lbList.length : ""; }
+  if(prev) prev.style.display = multi ? "" : "none";
+  if(next) next.style.display = multi ? "" : "none";
+}
+
+// list = array of image URLs, start = index to show first
+function openLightbox(list, start){
+  if(typeof list === "string") list = [list];
+  _lbList = (list || []).filter(Boolean);
+  if(!_lbList.length) return;
+  const lb = document.getElementById("photoLightbox");
+  if(!lb) return;
+  _lbShow(start || 0);
   lb.classList.remove("hidden");
   document.body.style.overflow = "hidden";
 }
@@ -321,15 +343,48 @@ function closeLightbox(){
   const lb = document.getElementById("photoLightbox");
   if(lb) lb.classList.add("hidden");
   document.body.style.overflow = "";
+  _lbList = [];
 }
 
 // Init lightbox handlers + render empty grids on startup
 (function initPhotoUI(){
   const bind = () => {
     document.getElementById("lightboxClose")?.addEventListener("click", closeLightbox);
-    document.getElementById("photoLightbox")?.addEventListener("click", e => {
-      if(e.target === document.getElementById("photoLightbox")) closeLightbox();
+    document.getElementById("lightboxPrev")?.addEventListener("click", e => { e.stopPropagation(); _lbShow(_lbIndex - 1); });
+    document.getElementById("lightboxNext")?.addEventListener("click", e => { e.stopPropagation(); _lbShow(_lbIndex + 1); });
+    const lb = document.getElementById("photoLightbox");
+    lb?.addEventListener("click", e => {
+      if(e.target === lb || e.target.classList.contains("lightbox-inner")) closeLightbox();
     });
+
+    // Swipe left / right on touch screens
+    let sx = null;
+    lb?.addEventListener("touchstart", e => { sx = e.touches[0].clientX; }, { passive: true });
+    lb?.addEventListener("touchend", e => {
+      if(sx === null) return;
+      const dx = e.changedTouches[0].clientX - sx;
+      sx = null;
+      if(Math.abs(dx) > 50) _lbShow(_lbIndex + (dx < 0 ? 1 : -1));
+    }, { passive: true });
+
+    // Keyboard: arrows + Escape
+    document.addEventListener("keydown", e => {
+      if(!_lbList.length) return;
+      if(e.key === "ArrowRight") _lbShow(_lbIndex + 1);
+      else if(e.key === "ArrowLeft") _lbShow(_lbIndex - 1);
+      else if(e.key === "Escape") closeLightbox();
+    });
+
+    // One delegated click handler for every photo thumbnail (cards, tables, form slots)
+    document.addEventListener("click", e => {
+      const t = e.target.closest?.(".card-photo-thumb, .photo-slot-thumb");
+      if(!t) return;
+      const box = t.closest(".card-photo-strip, .photo-grid");
+      const imgs = box ? Array.from(box.querySelectorAll(".card-photo-thumb, .photo-slot-thumb")) : [t];
+      const urls = imgs.map(i => i.src).filter(u => u && u !== window.location.href);
+      openLightbox(urls, Math.max(0, imgs.indexOf(t)));
+    });
+
     _renderPhotoGrid("expense");
     _renderPhotoGrid("income");
   };
@@ -1893,7 +1948,7 @@ function renderExpenses(){
       : "";
     const photos = e.photos || [];
     const photoStrip = photos.length
-      ? `<div class="card-photo-strip">${photos.map(u => `<img class="card-photo-thumb" src="${esc(u)}" alt="photo" onclick="openLightbox('${esc(u)}')">`).join("")}</div>`
+      ? `<div class="card-photo-strip">${photos.map(u => `<img class="card-photo-thumb" src="${esc(u)}" alt="photo">`).join("")}</div>`
       : "";
     return `<div class="expense-card" data-del-exp="${e._i}" style="animation-delay:${Math.min(idx*0.04,0.4)}s">
       <div class="exp-card-icon">${emoji}</div>
@@ -3163,7 +3218,7 @@ function renderEidFlatTable(){
     total += s.amount;
     const photos = s.photos || [];
     const photoCell = photos.length
-      ? `<div class="card-photo-strip">${photos.map(u => `<img class="card-photo-thumb" src="${esc(u)}" alt="photo" onclick="openLightbox('${esc(u)}')">`).join("")}</div>`
+      ? `<div class="card-photo-strip">${photos.map(u => `<img class="card-photo-thumb" src="${esc(u)}" alt="photo">`).join("")}</div>`
       : "";
     return `<tr>
       <td>${esc(s.date)} ${monthNames[monthNames.indexOf(s.month)]?.slice(0,3) || ""} ${esc(s.year)}</td>
@@ -5002,3 +5057,5 @@ function _injectForecastIntoSummary(){
   if(shareBtn) shareBtn.insertAdjacentHTML("beforebegin", html);
   else card.querySelector(".summary-card-inner").insertAdjacentHTML("beforeend", html);
 }
+
+

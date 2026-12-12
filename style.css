@@ -3083,3 +3083,34 @@ body.dark-mode .photo-slot.filled,
 body.dark-mode .card-photo-thumb {
   border-color: rgba(255,255,255,.14);
 }
+
+/* Lightbox left / right navigation */
+.lightbox-nav {
+  position: fixed;
+  top: 50%;
+  transform: translateY(-50%);
+  z-index: 1000001;
+  width: 46px;
+  height: 46px;
+  border: none;
+  border-radius: 50%;
+  background: rgba(255,255,255,.18);
+  color: #fff;
+  font-size: 1.3rem;
+  cursor: pointer;
+  backdrop-filter: blur(6px);
+}
+.lightbox-nav:hover { background: rgba(255,255,255,.34); }
+.lightbox-prev { left: 12px; }
+.lightbox-next { right: 12px; }
+.lightbox-counter {
+  color: #fff;
+  font-size: .9rem;
+  opacity: .85;
+  min-height: 1em;
+}
+@media (max-width: 600px) {
+  .lightbox-nav { width: 40px; height: 40px; }
+  .lightbox-prev { left: 6px; }
+  .lightbox-next { right: 6px; }
+}
