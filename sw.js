@@ -1,8 +1,8 @@
 // ─── Cache version ──────────────────────────────────────────────────────────
 // Bump ONLY when you want users to get fresh files.
 // Old cache is kept alive until the new SW fully installs — so offline never breaks.
-const CACHE_SHELL = "expense-tracker-shell-v16";
-const CACHE_CDN   = "expense-tracker-cdn-v16";
+const CACHE_SHELL = "expense-tracker-shell-v17";
+const CACHE_CDN   = "expense-tracker-cdn-v17";
 
 // This SW only handles requests under its own scope (/expense-tracker/).
 // Requests outside this scope are ignored so other apps on the same domain
@@ -16,7 +16,9 @@ const SHELL_FILES = [
   "./style.css",
   "./script.js",
   "./sw.js",
-  "./manifest.json"
+  "./manifest.json",
+  "./icon-192.png",
+  "./icon-512.png"
 ];
 
 // CDN libraries — versioned URLs, cache forever
@@ -134,7 +136,7 @@ self.addEventListener("fetch", e => {
   // 2. Fetch from network in background and update cache for next visit
   e.respondWith(
     caches.open(CACHE_SHELL).then(async c => {
-      const cached = await c.match(e.request);
+      const cached = await c.match(e.request, { ignoreSearch: true });
 
       // Background revalidation — update cache silently
       const networkFetch = fetch(e.request)

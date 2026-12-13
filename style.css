@@ -3114,3 +3114,48 @@ body.dark-mode .card-photo-thumb {
   .lightbox-prev { left: 6px; }
   .lightbox-next { right: 6px; }
 }
+
+/* Camera + Gallery add buttons */
+.photo-slot.add-slot { text-align: center; }
+.photo-slot.add-slot .add-slot-count {
+  font-size: .62rem;
+  line-height: 1.15;
+  padding: 0 2px;
+}
+
+/* Online / offline indicator */
+#netStatus {
+  position: fixed;
+  left: 14px;
+  bottom: 14px;
+  z-index: 9000;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 12px 6px 10px;
+  border-radius: 999px;
+  font: 600 .78rem/1 system-ui, -apple-system, "Segoe UI", sans-serif;
+  color: #fff;
+  background: rgba(17, 24, 39, .82);
+  backdrop-filter: blur(6px);
+  box-shadow: 0 2px 10px rgba(0,0,0,.25);
+  pointer-events: auto;
+  transition: background .3s ease;
+}
+#netStatus .net-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: #9ca3af;
+}
+#netStatus.online  .net-dot { background: #22c55e; box-shadow: 0 0 0 0 rgba(34,197,94,.6);  animation: netPulseGreen 2s infinite; }
+#netStatus.offline .net-dot { background: #ef4444; box-shadow: 0 0 0 0 rgba(239,68,68,.7);  animation: netPulseRed 1.2s infinite; }
+#netStatus.offline { background: rgba(127, 29, 29, .92); }
+@keyframes netPulseGreen { 70% { box-shadow: 0 0 0 7px rgba(34,197,94,0); }  100% { box-shadow: 0 0 0 0 rgba(34,197,94,0); } }
+@keyframes netPulseRed   { 70% { box-shadow: 0 0 0 8px rgba(239,68,68,0); }  100% { box-shadow: 0 0 0 0 rgba(239,68,68,0); } }
+@media (max-width: 768px) {
+  #netStatus { bottom: 78px; left: 10px; font-size: .72rem; padding: 5px 10px 5px 8px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  #netStatus .net-dot { animation: none !important; }
+}

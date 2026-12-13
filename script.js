@@ -132,24 +132,42 @@ let _incomePhotoEditUrls  = [null, null, null, null];
 // resized and compressed in the browser, then stored as a small JPEG data URL
 // inside the Firestore document itself.
 function uploadPhoto(file){
+  // Firestore documents are limited to 1 MB, so each photo gets a size budget
+  // (4 photos x ~215 KB). We start at high quality and only reduce resolution /
+  // quality as much as needed to fit, so every photo stays as sharp as possible.
+  const BUDGET = 215 * 1024;
   return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onerror = () => reject(new Error("Could not read photo"));
-    reader.onload = () => {
-      const img = new Image();
-      img.onerror = () => reject(new Error("Invalid image"));
-      img.onload = () => {
-        const MAX = 900;
-        const scale = Math.min(1, MAX / Math.max(img.width, img.height));
-        const w = Math.round(img.width * scale), h = Math.round(img.height * scale);
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+    img.onerror = () => { URL.revokeObjectURL(url); reject(new Error("Invalid image")); };
+    img.onload = () => {
+      URL.revokeObjectURL(url);
+      const longest = Math.max(img.naturalWidth, img.naturalHeight);
+      const sizes = [2000, 1600, 1280, 1024, 800].filter(m => m <= Math.max(longest, 800));
+      if(!sizes.length) sizes.push(800);
+      let best = null;
+      outer:
+      for(const maxDim of sizes){
+        const scale = Math.min(1, maxDim / longest);
+        const w = Math.max(1, Math.round(img.naturalWidth * scale));
+        const h = Math.max(1, Math.round(img.naturalHeight * scale));
         const c = document.createElement("canvas");
         c.width = w; c.height = h;
-        c.getContext("2d").drawImage(img, 0, 0, w, h);
-        resolve(c.toDataURL("image/jpeg", 0.65));
-      };
-      img.src = reader.result;
+        const ctx = c.getContext("2d");
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = "high";
+        ctx.fillStyle = "#fff";
+        ctx.fillRect(0, 0, w, h);
+        ctx.drawImage(img, 0, 0, w, h);
+        for(const q of [0.92, 0.85, 0.78, 0.70, 0.62, 0.55]){
+          const data = c.toDataURL("image/jpeg", q);
+          best = data;
+          if(data.length <= BUDGET) break outer;
+        }
+      }
+      resolve(best);
     };
-    reader.readAsDataURL(file);
+    img.src = url;
   });
 }
 
@@ -179,9 +197,15 @@ function _renderPhotoGrid(prefix){
     }
   }
   if(canAdd){
-    html += `<label class="photo-slot add-slot" title="Add photo (max ${MAX_PHOTOS})">
+    html += `<label class="photo-slot add-slot" title="Take a photo with the camera">
       <span class="add-slot-icon">📷</span>
-      <span class="add-slot-count">${filled}/${MAX_PHOTOS}</span>
+      <span class="add-slot-count">Camera</span>
+      <input type="file" accept="image/*" capture="environment"
+             class="photo-slot-input" data-prefix="${prefix}" style="display:none">
+    </label>
+    <label class="photo-slot add-slot" title="Choose photos from the gallery (max ${MAX_PHOTOS})">
+      <span class="add-slot-icon">🖼️</span>
+      <span class="add-slot-count">Gallery ${filled}/${MAX_PHOTOS}</span>
       <input type="file" accept="image/*" multiple
              class="photo-slot-input" data-prefix="${prefix}" style="display:none">
     </label>`;
@@ -199,9 +223,11 @@ function _renderPhotoGrid(prefix){
   });
 
   // File input
-  const inp = grid.querySelector(".photo-slot-input");
-  if(inp){
+  grid.querySelectorAll(".photo-slot-input").forEach(inp => {
+    // Camera / gallery apps move the browser to the background: pause auto-logout
+    inp.addEventListener("click", () => { window._photoPickerUntil = Date.now() + 5 * 60 * 1000; });
     inp.addEventListener("change", () => {
+      window._photoPickerUntil = Date.now() + 60 * 1000;
       const chosen = Array.from(inp.files || []);
       if(!chosen.length) return;
       const p = inp.dataset.prefix;
@@ -219,7 +245,7 @@ function _renderPhotoGrid(prefix){
       if(skippedFull) showToast("Maximum 4 photos allowed.", "error");
       _renderPhotoGrid(p);
     });
-  }
+  });
 
   // Previews for file slots that survived a re-render
   grid.querySelectorAll("[data-file-idx]").forEach(img => {
@@ -765,31 +791,89 @@ auth.onAuthStateChanged(async (user) => {
 // ===========================
 // Auto-logout after 1 minute away from app
 // ===========================
+// Uses a timestamp (not only a timer) because mobile browsers freeze timers
+// in background tabs. When the app becomes visible again we compare the
+// time spent away; if it was 1 minute or more, the user is signed out.
+// Picking a photo (camera / gallery) temporarily pauses this rule because
+// the browser leaves the page while the camera or gallery app is open.
+window._photoPickerUntil = 0;
 (function initAutoLogout(){
   const TIMEOUT_MS = 60 * 1000; // 1 minute
   let _awayTimer = null;
+  let _hiddenAt = null;
 
-  function _startTimer(){
+  function _pickerActive(){ return Date.now() < window._photoPickerUntil; }
+
+  function _doLogout(){
     if(!currentUser) return;
+    showToast("Logged out due to inactivity.", "info");
+    auth.signOut();
+  }
+
+  function _startAway(){
+    if(!currentUser) return;
+    if(_hiddenAt === null) _hiddenAt = Date.now();
+    clearTimeout(_awayTimer);
     _awayTimer = setTimeout(() => {
-      if(currentUser){
-        showToast("Logged out due to inactivity.", "info");
-        auth.signOut();
-      }
+      if(!_pickerActive()) _doLogout();
     }, TIMEOUT_MS);
   }
 
-  function _clearTimer(){
-    if(_awayTimer){ clearTimeout(_awayTimer); _awayTimer = null; }
+  function _returned(){
+    clearTimeout(_awayTimer); _awayTimer = null;
+    const away = _hiddenAt === null ? 0 : Date.now() - _hiddenAt;
+    _hiddenAt = null;
+    if(away >= TIMEOUT_MS && !_pickerActive()) _doLogout();
   }
 
-  // Only trigger when page is fully hidden (tab switch, minimise, phone lock screen).
-  // blur/focus are intentionally excluded — they fire when clicking another element
-  // in the same page (e.g. a form field), which would cause false logouts while typing.
+  // Page fully hidden: tab switch, minimise, phone lock, app switch.
+  // blur/focus are excluded on purpose (they fire when tapping form fields).
   document.addEventListener("visibilitychange", () => {
-    if(document.hidden){ _startTimer(); } else { _clearTimer(); }
+    if(document.hidden) _startAway(); else _returned();
   });
+  window.addEventListener("pagehide", _startAway);
+  window.addEventListener("pageshow", () => { if(_hiddenAt !== null) _returned(); });
 })();
+
+// ===========================
+// Online / offline indicator
+// ===========================
+(function initNetStatus(){
+  const el = document.createElement("div");
+  el.id = "netStatus";
+  el.setAttribute("role", "status");
+  el.setAttribute("aria-live", "polite");
+  el.innerHTML = '<span class="net-dot"></span><span class="net-label"></span>';
+  let first = true;
+
+  function update(){
+    const online = navigator.onLine;
+    el.classList.toggle("online", online);
+    el.classList.toggle("offline", !online);
+    el.querySelector(".net-label").textContent = online ? "Online" : "Offline";
+    el.title = online ? "Connected - changes sync instantly"
+                      : "No internet - changes are saved on this device and sync when you reconnect";
+    if(!first && typeof showToast === "function"){
+      showToast(online ? "Back online - syncing your changes." : "You are offline. Changes will sync when you reconnect.",
+                online ? "success" : "info");
+    }
+    first = false;
+  }
+  const mount = () => { document.body.appendChild(el); update(); };
+  if(document.readyState === "loading") document.addEventListener("DOMContentLoaded", mount);
+  else mount();
+  window.addEventListener("online", update);
+  window.addEventListener("offline", update);
+})();
+
+// Firestore writes only resolve once the server confirms them. Offline that
+// never happens, which would freeze the UI. This helper lets the write queue
+// locally (persistence is enabled) and continue right away when offline.
+function fsw(promise){
+  if(navigator.onLine) return promise;
+  Promise.resolve(promise).catch(err => console.warn("Queued offline write failed:", err));
+  return Promise.resolve();
+}
 
 // ===========================
 // Firestore Load / Save
@@ -946,7 +1030,7 @@ async function writeEntriesToSubcollection(entries, collectionRef){
       batch.set(ref, entry);
     });
     try {
-      await batch.commit();
+      await fsw(batch.commit());
     } catch(err){
       console.error("Batch write failed:", err);
       showToast("Some data failed to save. Please try again.", "error");
@@ -962,7 +1046,7 @@ async function migrateArraysToSubcollections(oldExpenses, oldSalamis){
 
 async function saveDarkMode(){
   if(!currentUser) return;
-  await db.collection("users").doc(currentUser.uid).set({ darkMode: isDark }, { merge: true });
+  await fsw(db.collection("users").doc(currentUser.uid).set({ darkMode: isDark }, { merge: true }));
 }
 
 // ===========================
@@ -1151,7 +1235,7 @@ async function purgeExpiredTrash(){
     expiredExp.forEach(t => batch.delete(userTrashExpensesRef().doc(t.id)));
     expiredSal.forEach(t => batch.delete(userTrashSalamisRef().doc(t.id)));
     try {
-      await batch.commit();
+      await fsw(batch.commit());
       const expiredExpIds = new Set(expiredExp.map(t => t.id));
       const expiredSalIds = new Set(expiredSal.map(t => t.id));
       trashedExpenses = trashedExpenses.filter(t => !expiredExpIds.has(t.id));
@@ -1199,8 +1283,8 @@ async function restoreExpense(trashId){
   if(!t) return;
   const { id, deletedAt, ...entry } = t;
 
-  await userExpensesRef().add(entry);
-  await userTrashExpensesRef().doc(trashId).delete();
+  await fsw(userExpensesRef().add(entry));
+  await fsw(userTrashExpensesRef().doc(trashId).delete());
   trashedExpenses = trashedExpenses.filter(x => x.id !== trashId);
   renderTrash();
   showToast("Expense restored successfully!", "success");
@@ -1211,8 +1295,8 @@ async function restoreEid(trashId){
   if(!t) return;
   const { id, deletedAt, ...entry } = t;
 
-  await userSalamisRef().add(entry);
-  await userTrashSalamisRef().doc(trashId).delete();
+  await fsw(userSalamisRef().add(entry));
+  await fsw(userTrashSalamisRef().doc(trashId).delete());
   trashedSalamis = trashedSalamis.filter(x => x.id !== trashId);
   renderTrash();
   showToast("Bonus/Income entry restored successfully!", "success");
@@ -1248,7 +1332,7 @@ function usePin(id){
 }
 
 async function removePin(id){
-  await userPinnedItemsRef().doc(id).delete();
+  await fsw(userPinnedItemsRef().doc(id).delete());
   pinnedItems = pinnedItems.filter(p => p.id !== id);
   renderPinnedItems();
   showToast("Pin removed", "success");
@@ -1259,7 +1343,7 @@ document.getElementById("addPinBtn").addEventListener("click", async () => {
   const text = input.value.trim();
   if(!text){ showToast("Please type something to pin!", "error"); return; }
 
-  const ref = await userPinnedItemsRef().add({ text });
+  const ref = userPinnedItemsRef().doc(); await fsw(ref.set({ text }));
   pinnedItems.push({ id: ref.id, text });
   input.value = "";
   renderPinnedItems();
@@ -1306,7 +1390,7 @@ async function loadCategories(){
       return { id: ref.id, name };
     });
     try {
-      await batch.commit();
+      await fsw(batch.commit());
       categories = newCats;
     } catch(err){ console.error("Category seed failed:", err); }
   } else if(fetched.length > 0){
@@ -1367,7 +1451,7 @@ document.getElementById("addCategoryBtn").addEventListener("click", async () => 
     return;
   }
 
-  const ref = await userCategoriesRef().add({ name });
+  const ref = userCategoriesRef().doc(); await fsw(ref.set({ name }));
   categories.push({ id: ref.id, name });
   _saveCatCache();
   input.value = "";
@@ -1385,14 +1469,13 @@ async function renameCategory(id, oldName){
 
   showLoading();
 
-  await userCategoriesRef().doc(id).set({ name: trimmed });
-
+  await fsw(userCategoriesRef().doc(id).set({ name: trimmed }));
   const affected = expenses.filter(e => e.category === oldName);
   for(let i=0; i<affected.length; i+=400){
     const chunk = affected.slice(i, i+400);
     const batch = db.batch();
     chunk.forEach(e => batch.update(userExpensesRef().doc(e.id), { category: trimmed }));
-    try { await batch.commit(); } catch(err){ console.error("Category rename batch failed:", err); showToast("Update partially failed. Please try again.", "error"); }
+    try { await fsw(batch.commit()); } catch(err){ console.error("Category rename batch failed:", err); showToast("Update partially failed. Please try again.", "error"); }
   }
   expenses.forEach(e => { if(e.category === oldName) e.category = trimmed; });
 
@@ -1418,11 +1501,11 @@ async function deleteCategory(id, name){
     const chunk = affected.slice(i, i+400);
     const batch = db.batch();
     chunk.forEach(e => batch.update(userExpensesRef().doc(e.id), { category: "" }));
-    try { await batch.commit(); } catch(err){ console.error("Category delete batch failed:", err); showToast("Update partially failed. Please try again.", "error"); }
+    try { await fsw(batch.commit()); } catch(err){ console.error("Category delete batch failed:", err); showToast("Update partially failed. Please try again.", "error"); }
   }
   expenses.forEach(e => { if(e.category === name) e.category = ""; });
 
-  await userCategoriesRef().doc(id).delete();
+  await fsw(userCategoriesRef().doc(id).delete());
   categories = categories.filter(c => c.id !== id);
   _saveCatCache();
 
@@ -1456,7 +1539,7 @@ async function loadIncomeCategories(){
       return { id: ref.id, name };
     });
     try {
-      await batch.commit();
+      await fsw(batch.commit());
       incomeCategories = newCats;
     } catch(err){ console.error("Income category seed failed:", err); }
   } else if(fetched.length > 0){
@@ -1479,7 +1562,7 @@ async function loadIncomeCategories(){
         migBatch.set(ref, { name });
         return { id: ref.id, name };
       });
-      await migBatch.commit();
+      await fsw(migBatch.commit());
       const removeIds = new Set(toRemove.map(c => c.id));
       incomeCategories = incomeCategories.filter(c => !removeIds.has(c.id)).concat(addedCats);
     } catch(err){ console.error("Income category migration failed:", err); }
@@ -1539,7 +1622,7 @@ function renderIncomeCategoryManageList(){
         showToast("This income category already exists!", "error");
         return;
       }
-      const ref = await userIncomeCategoriesRef().add({ name });
+      const ref = userIncomeCategoriesRef().doc(); await fsw(ref.set({ name }));
       incomeCategories.push({ id: ref.id, name });
       _saveIncatCache();
       input.value = "";
@@ -1557,14 +1640,13 @@ async function renameIncomeCategory(id, oldName){
 
   showLoading();
 
-  await userIncomeCategoriesRef().doc(id).set({ name: trimmed });
-
+  await fsw(userIncomeCategoriesRef().doc(id).set({ name: trimmed }));
   const affected = salamis.filter(s => s.incomeCategory === oldName);
   for(let i=0; i<affected.length; i+=400){
     const chunk = affected.slice(i, i+400);
     const batch = db.batch();
     chunk.forEach(s => batch.update(userSalamisRef().doc(s.id), { incomeCategory: trimmed }));
-    try { await batch.commit(); } catch(err){ console.error("Income cat rename batch failed:", err); showToast("Update partially failed. Please try again.", "error"); }
+    try { await fsw(batch.commit()); } catch(err){ console.error("Income cat rename batch failed:", err); showToast("Update partially failed. Please try again.", "error"); }
   }
   salamis.forEach(s => { if(s.incomeCategory === oldName) s.incomeCategory = trimmed; });
 
@@ -1588,11 +1670,11 @@ async function deleteIncomeCategory(id, name){
     const chunk = affected.slice(i, i+400);
     const batch = db.batch();
     chunk.forEach(s => batch.update(userSalamisRef().doc(s.id), { incomeCategory: "" }));
-    try { await batch.commit(); } catch(err){ console.error("Income cat delete batch failed:", err); showToast("Update partially failed. Please try again.", "error"); }
+    try { await fsw(batch.commit()); } catch(err){ console.error("Income cat delete batch failed:", err); showToast("Update partially failed. Please try again.", "error"); }
   }
   salamis.forEach(s => { if(s.incomeCategory === name) s.incomeCategory = ""; });
 
-  await userIncomeCategoriesRef().doc(id).delete();
+  await fsw(userIncomeCategoriesRef().doc(id).delete());
   incomeCategories = incomeCategories.filter(c => c.id !== id);
   _saveIncatCache();
 
@@ -1754,10 +1836,10 @@ async function addExpense(){
     const photos = await resolveExpensePhotos();
     const entry = {item, amount: Math.abs(amount), category, date, note, photos};
     if(editingExpenseIndex === -1){
-      await userExpensesRef().add(entry);
+      await fsw(userExpensesRef().add(entry));
     } else {
       const id = expenses[editingExpenseIndex].id;
-      await userExpensesRef().doc(id).set(entry);
+      await fsw(userExpensesRef().doc(id).set(entry));
       editingExpenseIndex = -1;
     }
     document.getElementById("item").value="";
@@ -1797,8 +1879,8 @@ async function deleteExpense(i){
   if(!confirm(confirmMsg)) return;
 
   const { id, ...entry } = e;
-  await userTrashExpensesRef().add({ ...entry, deletedAt: new Date().toISOString() });
-  await userExpensesRef().doc(id).delete();
+  await fsw(userTrashExpensesRef().add({ ...entry, deletedAt: new Date().toISOString() }));
+  await fsw(userExpensesRef().doc(id).delete());
   // Delete associated Storage photos
   (e.photos || []).forEach(url => deletePhotoByUrl(url));
   // onSnapshot will remove it from expenses[] and re-render automatically
@@ -2673,7 +2755,7 @@ document.getElementById("restoreFileInput").addEventListener("change", async (e)
           note:     String(entry.note     || "").slice(0, 500),
         });
       });
-      await batch.commit();
+      await fsw(batch.commit());
       expOk += chunk.length;
     }
 
@@ -2692,7 +2774,7 @@ document.getElementById("restoreFileInput").addEventListener("change", async (e)
           year:           String(entry.year           || "").slice(0, 4),
         });
       });
-      await batch.commit();
+      await fsw(batch.commit());
       incOk += chunk.length;
     }
 
@@ -3087,10 +3169,10 @@ eidForm.addEventListener("submit", async e=>{
     const photos = await resolveIncomePhotos();
     const entry = {year, month, date, giver, amount: Math.abs(amount), incomeCategory, photos};
     if(editingEidIndex === -1){
-      await userSalamisRef().add(entry);
+      await fsw(userSalamisRef().add(entry));
     } else {
       const id = salamis[editingEidIndex].id;
-      await userSalamisRef().doc(id).set(entry);
+      await fsw(userSalamisRef().doc(id).set(entry));
       editingEidIndex = -1;
     }
     eidForm.reset();
@@ -3128,8 +3210,8 @@ async function deleteEidEntry(i){
   if(!confirm(confirmMsg)) return;
 
   const { id, ...entry } = s;
-  await userTrashSalamisRef().add({ ...entry, deletedAt: new Date().toISOString() });
-  await userSalamisRef().doc(id).delete();
+  await fsw(userTrashSalamisRef().add({ ...entry, deletedAt: new Date().toISOString() }));
+  await fsw(userSalamisRef().doc(id).delete());
   // Delete associated Storage photos
   (s.photos || []).forEach(url => deletePhotoByUrl(url));
   // onSnapshot will remove it from salamis[] and re-render automatically
@@ -3840,7 +3922,7 @@ function applyTheme(theme){
 async function saveTheme(theme){
   if(!currentUser) return;
   try {
-    await db.collection("users").doc(currentUser.uid).set({ theme }, { merge: true });
+    await fsw(db.collection("users").doc(currentUser.uid).set({ theme }, { merge: true }));
   } catch(err){ console.warn("Theme save failed:", err); }
 }
 
@@ -4166,10 +4248,11 @@ document.addEventListener("click", e => {
     }
     // Re-render everything that uses fmt()
     renderExpenses();
-    renderMonthlyYearlyTables?.();
-    renderEidFlatTable?.();
+    if(typeof renderMonthlyYearlyTables === "function") renderMonthlyYearlyTables();
+    if(typeof renderEidFlatTable === "function") renderEidFlatTable();
     if(typeof renderEidTables === "function") renderEidTables();
-    updateStats?.();
+    if(typeof renderSummaryCard === "function") renderSummaryCard();
+    if(typeof renderBudgetBar === "function") renderBudgetBar();
   }
 
   // Legacy hidden select change (kept for backwards compat)
